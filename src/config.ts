@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 
 export interface BrowserConfig {
   vncPort: number;
+  cdpPort: number;
   display: string | null;
   profileDir: string;
   socketPath: string;
@@ -21,10 +22,10 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
-function integer(env: NodeJS.ProcessEnv, name: string, defaultValue: number, minimum: number): number {
+function integer(env: NodeJS.ProcessEnv, name: string, defaultValue: number, minimum: number, maximum = 65_535): number {
   const raw = env[name] ?? String(defaultValue);
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < minimum) throw new Error(`invalid environment variable: ${name}`);
+  if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`invalid environment variable: ${name}`);
   return value;
 }
 
@@ -44,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, options: { loca
   };
   return {
     vncPort: integer(env, 'VNC_PORT', 5900, 1),
+    cdpPort: integer(env, 'BROWSER_CDP_PORT', 9222, 1, 65_535),
     display: options.localMode === true ? null : required(env, 'DISPLAY'),
     profileDir: pathValue('BROWSER_PROFILE_DIR'),
     socketPath: pathValue('BROWSER_CONTROL_SOCKET'),

@@ -7,14 +7,16 @@ import { createConnection as connectSocket } from 'node:net';
 
 import { nativeBrowserEnv, SharedBrowser } from './browser.js';
 import { commandPayload, usage as commandUsage } from './commands.js';
+import { guidance } from './guidance.js';
 import { loadConfig } from './config.js';
 import { RuntimeLogger } from './logger.js';
-import { processIsSharedBrowser, readPidFile, removePidFile } from './process-identity.js';
+import { readPidFile } from './process-identity.js';
+import { ServiceManager } from './service-manager.js';
 import type { ControlResponse } from './socket.js';
 
 const repositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-function loadDotEnv(): void {
+function loadDotEnv(localMode = false): void {
   const path = resolve(repositoryRoot, '.env');
   if (!existsSync(path)) return;
   for (const rawLine of readFileSync(path, 'utf8').split(/\r?\n/u)) {
@@ -23,6 +25,7 @@ function loadDotEnv(): void {
     const separator = line.indexOf('=');
     if (separator < 1) continue;
     const key = line.slice(0, separator).trim();
+    if (localMode && (key === 'DISPLAY' || key === 'XAUTHORITY' || key === 'DBUS_SESSION_BUS_ADDRESS')) continue;
     const value = line.slice(separator + 1).trim().replace(/^(['"])(.*)\1$/u, '$2');
     if (process.env[key] === undefined) process.env[key] = value;
   }
@@ -40,9 +43,11 @@ async function request(socketPath: string, payload: Record<string, unknown>): Pr
     const finish = (response: ControlResponse): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timeout);
       socket.destroy();
       resolveResponse(response);
     };
+    const timeout = setTimeout(() => finish({ ok: false, error: 'browser control request timed out' }), 2_000);
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
       buffer += chunk;
@@ -78,55 +83,59 @@ async function runSupervisor(): Promise<void> {
 
 async function startBackground(localMode: boolean): Promise<void> {
   const config = loadConfig(process.env, { localMode, rootDir: repositoryRoot });
-  const current = await request(config.socketPath, { op: 'status' });
-  if (current.ok) { print(current); return; }
+  const service = new ServiceManager({ env: process.env, rootDir: repositoryRoot, config });
+  const current = await service.status();
+  if (current.ok && current.state === 'running') {
+    if (current.mode !== (localMode ? 'local' : 'vnc')) {
+      print({ ok: false, error: `shared-browser is running in ${String(current.mode)} mode; stop it before switching modes` });
+      process.exitCode = 1;
+      return;
+    }
+    print(current);
+    return;
+  }
+  if (!current.ok && current.error !== 'browser service is not running' && current.error !== `managed service ${service.unit} is not active`) {
+    print(current);
+    process.exitCode = 1;
+    return;
+  }
 
-  const pid = readPidFile(config.pidFile);
-  if (pid !== undefined) {
-    if (processIsSharedBrowser(pid)) {
+  if (localMode) {
+    const pid = await readPidFile(config.pidFile);
+    if (pid !== undefined) {
       print({ ok: false, error: `shared-browser supervisor ${pid} exists but is not ready` });
       process.exitCode = 1;
       return;
     }
-    removePidFile(config.pidFile);
-  }
-
-
-  const child = spawn(process.execPath, [process.argv[1]!, 'start', '--supervisor'], {
-    detached: true,
-    stdio: 'ignore',
-    cwd: repositoryRoot,
-    env: { ...(localMode ? nativeBrowserEnv(process.env) : process.env), SHARED_BROWSER_LOCAL: localMode ? '1' : '0' },
-  });
-  child.unref();
-
-  const ready = await waitForStatus(config.socketPath, (response) => response.ok && response.state === 'running'
-    && response.chromium === 'running'
-    && (localMode ? response.mode === 'local' && response.xvfb === 'not-used' && response.x11vnc === 'not-used'
-      : response.mode === 'vnc' && response.xvfb === 'running' && response.x11vnc === 'running'), 15_000);
-  if (ready !== undefined) { print(ready); return; }
-  const log = new RuntimeLogger(config.logFile);
-  print({ ok: false, error: `shared-browser did not become ready within 15 seconds; inspect ${config.logFile}`, log: log.readTail(20) });
-  process.exitCode = 1;
-}
-
-async function stopService(): Promise<void> {
-  const config = loadConfig(process.env, { rootDir: repositoryRoot });
-  const response = await request(config.socketPath, { op: 'stop' });
-  if (!response.ok && response.error !== 'browser service is not running') { print(response); process.exitCode = 1; return; }
-  const stopped = await waitForStatus(config.socketPath, (candidate) => !candidate.ok && candidate.error === 'browser service is not running', 10_000);
-  if (stopped !== undefined || response.ok) {
-    removePidFile(config.pidFile);
-    print({ ok: true, command: 'stop', state: 'stopped' });
+    const child = spawn(process.execPath, [process.argv[1]!, 'start', '--supervisor'], {
+      detached: true,
+      stdio: 'ignore',
+      cwd: repositoryRoot,
+      env: { ...nativeBrowserEnv(process.env), SHARED_BROWSER_LOCAL: '1' },
+    });
+    child.unref();
+    const ready = await waitForStatus(config.socketPath, (response) => response.ok && response.state === 'running'
+      && response.chromium === 'running' && response.cdp === 'ready'
+      && response.mode === 'local' && response.xvfb === 'not-used' && response.x11vnc === 'not-used', 15_000);
+    if (ready !== undefined) { print({ ...ready, service: 'local' }); return; }
+    const log = new RuntimeLogger(config.logFile);
+    print({ ok: false, error: `shared-browser did not become ready within 15 seconds; inspect ${config.logFile}`, log: log.readTail(20) });
+    process.exitCode = 1;
     return;
   }
-  print({ ok: false, command: 'stop', error: 'browser service did not stop within 10 seconds' });
-  process.exitCode = 1;
+  const pid = await readPidFile(config.pidFile);
+  if (pid !== undefined) {
+    print({ ok: false, error: `shared-browser supervisor ${pid} exists but is not ready` });
+    process.exitCode = 1;
+    return;
+  }
+  const started = await service.startManaged();
+  print(started);
+  if (!started.ok) process.exitCode = 1;
 }
 
-async function showLogs(args: string[]): Promise<void> {
-  const config = loadConfig(process.env, { rootDir: repositoryRoot });
-  const payload = commandPayload(args);
+async function showLogs(payload: Record<string, unknown>): Promise<void> {
+  const config = loadConfig(process.env, { localMode: true, rootDir: repositoryRoot });
   const tail = typeof payload.tail === 'number' ? payload.tail : undefined;
   const logger = new RuntimeLogger(config.logFile);
   if (payload.follow === true) {
@@ -144,36 +153,50 @@ async function showLogs(args: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  loadDotEnv();
-  const command = process.argv[2];
-  const localMode = command === 'start' && (process.argv.slice(3).includes('--local') || process.env.SHARED_BROWSER_LOCAL === '1');
-  if (localMode) {
-    delete process.env.DISPLAY;
-    delete process.env.XAUTHORITY;
+  const args = process.argv.slice(2);
+  const command = args[0];
+  const supervisor = command === 'start' && args[1] === '--supervisor';
+  if (!supervisor && (command === '--help' || command === '-h' || command === 'help')) {
+    if (args.length > 1) { print(usage()); process.exitCode = 2; return; }
+    print({ ok: true, command: 'help', text: guidance });
+    return;
   }
-  if (command === undefined) { print(usage()); process.exitCode = 2; return; }
-  if (command === 'start' && process.argv[3] === '--supervisor') {
+  if (supervisor) {
+    if (args.length !== 2) { print(usage()); process.exitCode = 2; return; }
+    loadDotEnv(process.env.SHARED_BROWSER_LOCAL === '1');
     try { await runSupervisor(); }
-    catch (cause) { process.exitCode = 1; }
+    catch { process.exitCode = 1; }
     return;
   }
-  if (command === 'start') {
-    try { await startBackground(process.argv.slice(3).includes('--local')); }
-    catch (cause) { print({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }); process.exitCode = 1; }
-    return;
-  }
+
+  let payload: Record<string, unknown>;
+  try { payload = commandPayload(args); }
+  catch { print(usage()); process.exitCode = 2; return; }
+
+  const localMode = command === 'start' && (payload.local === true || process.env.SHARED_BROWSER_LOCAL === '1');
+  loadDotEnv(localMode);
   try {
-    const config = loadConfig(process.env, { rootDir: repositoryRoot });
-    if (command === 'logs') { await showLogs(process.argv.slice(2)); return; }
-    if (command === 'stop') { await stopService(); return; }
-    const payload = commandPayload(process.argv.slice(2));
-    const response = await request(config.socketPath, payload);
-    if (!response.ok && command === 'status' && response.error === 'browser service is not running') {
-      print({ ok: true, command, state: 'stopped' });
+    const config = loadConfig(process.env, { localMode: command === 'start' ? localMode : true, rootDir: repositoryRoot });
+    const service = new ServiceManager({ env: process.env, rootDir: repositoryRoot, config });
+    const current = command === 'status' ? await service.status() : undefined;
+    if (current?.ok && current.state === 'running') {
+      print(current);
       return;
     }
-    print(response);
-    if (!response.ok) process.exitCode = 1;
+    if (current !== undefined && !current.ok && current.error !== 'browser service is not running' && current.error !== `managed service ${service.unit} is not active`) {
+      print(current);
+      process.exitCode = 1;
+      return;
+    }
+    if (command === 'start') { await startBackground(localMode); return; }
+    if (command === 'logs') { await showLogs(payload); return; }
+    if (command === 'stop') {
+      const stopped = await service.stop();
+      print(stopped);
+      if (!stopped.ok) process.exitCode = 1;
+      return;
+    }
+    print(current ?? { ok: true, command: 'status', state: 'stopped' });
   } catch (cause) {
     print({ ok: false, error: cause instanceof Error ? cause.message : String(cause) });
     process.exitCode = 1;

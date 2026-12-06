@@ -15,6 +15,7 @@
     "start": "node dist/cli.js start",
     "test": "vitest run",
     "check": "npm run build && npm test",
+    "install:service": "node scripts/install-service.mjs",
     "link:local": "npm run build && npm link"
   },
   "dependencies": {

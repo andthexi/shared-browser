@@ -4,9 +4,10 @@ import { resolve } from 'node:path';
 import { loadConfig } from '../src/config.js';
 
 describe('configuration', () => {
-  it('loads required values and defaults optional values', () => {
+  it('loads required values, an explicit CDP port, and defaults optional values', () => {
     expect(loadConfig({
       VNC_PORT: '5907',
+      BROWSER_CDP_PORT: '9333',
       DISPLAY: ':107',
       BROWSER_PROFILE_DIR: './runtime/profile',
       BROWSER_CONTROL_SOCKET: './runtime/control.sock',
@@ -17,6 +18,7 @@ describe('configuration', () => {
       ACTION_TIMEOUT_MS: '12000',
     })).toEqual({
       vncPort: 5907,
+      cdpPort: 9333,
       display: ':107',
       profileDir: resolve('.', 'runtime/profile'),
       socketPath: resolve('.', 'runtime/control.sock'),
@@ -38,6 +40,7 @@ describe('configuration', () => {
       BROWSER_PROFILE_DIR: './runtime/profile',
       BROWSER_CONTROL_SOCKET: './runtime/control.sock',
     })).toMatchObject({
+      cdpPort: 9222,
       screenWidth: 1680,
       screenHeight: 945,
       logFile: resolve('.', 'runtime/shared-browser.log'),
@@ -49,26 +52,13 @@ describe('configuration', () => {
     });
   });
 
-  it('rejects invalid values', () => {
-    expect(() => loadConfig({
-      VNC_PORT: 'bad',
-      DISPLAY: ':99',
-      BROWSER_PROFILE_DIR: './runtime/profile',
-      BROWSER_CONTROL_SOCKET: './runtime/control.sock',
-    })).toThrow('VNC_PORT');
-    expect(() => loadConfig({
-      VNC_PORT: '5900',
-      DISPLAY: ':99',
-      BROWSER_PROFILE_DIR: './runtime/profile',
-      BROWSER_CONTROL_SOCKET: './runtime/control.sock',
-      SCREEN_DEPTH: '17',
-    })).toThrow('SCREEN_DEPTH');
-    expect(() => loadConfig({
-      DISPLAY: ':99',
-      BROWSER_PROFILE_DIR: './runtime/profile',
-      BROWSER_CONTROL_SOCKET: './runtime/control.sock',
-      BRING_TABS_TO_FRONT: 'maybe',
-    })).toThrow('BRING_TABS_TO_FRONT');
+  it('rejects invalid values including ports outside the TCP range', () => {
+    const required = { DISPLAY: ':99', BROWSER_PROFILE_DIR: './runtime/profile', BROWSER_CONTROL_SOCKET: './runtime/control.sock' };
+    expect(() => loadConfig({ ...required, VNC_PORT: 'bad' })).toThrow('VNC_PORT');
+    expect(() => loadConfig({ ...required, BROWSER_CDP_PORT: '0' })).toThrow('BROWSER_CDP_PORT');
+    expect(() => loadConfig({ ...required, BROWSER_CDP_PORT: '65536' })).toThrow('BROWSER_CDP_PORT');
+    expect(() => loadConfig({ ...required, SCREEN_DEPTH: '17' })).toThrow('SCREEN_DEPTH');
+    expect(() => loadConfig({ ...required, BRING_TABS_TO_FRONT: 'maybe' })).toThrow('BRING_TABS_TO_FRONT');
   });
 
   it('allows disabling tab activation', () => {
@@ -90,6 +80,14 @@ describe('configuration', () => {
 
   it('does not require a display in local mode', () => {
     expect(loadConfig({
+      BROWSER_PROFILE_DIR: './runtime/profile',
+      BROWSER_CONTROL_SOCKET: './runtime/control.sock',
+    }, { localMode: true }).display).toBeNull();
+  });
+
+  it('does not read a configured DISPLAY when local mode is explicit', () => {
+    expect(loadConfig({
+      DISPLAY: 'not-a-display',
       BROWSER_PROFILE_DIR: './runtime/profile',
       BROWSER_CONTROL_SOCKET: './runtime/control.sock',
     }, { localMode: true }).display).toBeNull();

@@ -1,47 +1,31 @@
-const usageMessage = 'usage: shared-browser <start [--local]|stop|status|logs|list-tabs|list-unbound-tabs|open-url|inspect|click|fill|close-tab|rebind-tab>';
+const usageMessage = 'usage: shared-browser <start [--local]|stop|status|logs [--tail N] [--follow]|help>';
 
-function required(args: string[], index: number): string {
-  const value = args[index];
-  if (value === undefined || value === '') throw new Error(usageMessage);
-  return value;
+function parseLogs(args: string[]): Record<string, unknown> {
+  const payload: Record<string, unknown> = { op: 'logs' };
+  for (let index = 1; index < args.length; index += 1) {
+    if (args[index] === '--follow') payload.follow = true;
+    else if (args[index] === '--tail') {
+      const value = args[index + 1];
+      if (value === undefined || !/^\d+$/u.test(value) || Number(value) < 1) throw new Error(usageMessage);
+      payload.tail = Number(value);
+      index += 1;
+    } else throw new Error(usageMessage);
+  }
+  return payload;
 }
 
 export function commandPayload(args: string[]): Record<string, unknown> {
-  const command = required(args, 0);
-  if (command === 'start') return { op: 'start', local: args.includes('--local') };
-  if (['status', 'stop', 'list-tabs', 'list-unbound-tabs'].includes(command)) return { op: command };
-  if (command === 'logs') {
-    const payload: Record<string, unknown> = { op: 'logs' };
-    for (let index = 1; index < args.length; index += 1) {
-      if (args[index] === '--follow') payload.follow = true;
-      else if (args[index] === '--tail') payload.tail = Number(required(args, index += 1));
-      else throw new Error(usageMessage);
-    }
-    return payload;
+  const command = args[0];
+  if (command === 'start') {
+    if (args.length === 1) return { op: 'start', local: false };
+    if (args.length === 2 && args[1] === '--local') return { op: 'start', local: true };
+    throw new Error(usageMessage);
   }
-  if (command === 'open-url') return { op: command, tabId: required(args, 1), url: required(args, 2) };
-  if (command === 'inspect' || command === 'close-tab') return { op: command, tabId: required(args, 1) };
-  if (command === 'click') return {
-    op: command,
-    tabId: required(args, 1),
-    expectedOrigin: required(args, 2),
-    target: JSON.parse(required(args, 3)) as unknown,
-  };
-  if (command === 'fill') return {
-    op: command,
-    tabId: required(args, 1),
-    expectedOrigin: required(args, 2),
-    fields: JSON.parse(required(args, 3)) as unknown,
-  };
-  if (command === 'rebind-tab') return {
-    op: command,
-    tabId: required(args, 1),
-    pageHandle: required(args, 2),
-    expectedOrigin: required(args, 3),
-    expectedEmployer: required(args, 4),
-    expectedRole: required(args, 5),
-    expectedFormIdentity: required(args, 6),
-  };
+  if (command === 'status' || command === 'stop') {
+    if (args.length !== 1) throw new Error(usageMessage);
+    return { op: command };
+  }
+  if (command === 'logs') return parseLogs(args);
   throw new Error(usageMessage);
 }
 
