@@ -87,6 +87,7 @@ export class SharedBrowser {
         headless: false,
         viewport: this.localMode ? null : { width: this.config.screenWidth, height: this.config.screenHeight },
         args: chromiumLaunchArgs(this.config.cdpPort),
+        ignoreDefaultArgs: ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
         env: chromiumEnv,
         handleSIGINT: false,
         handleSIGTERM: false,

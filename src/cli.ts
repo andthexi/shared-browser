@@ -86,7 +86,7 @@ async function startBackground(localMode: boolean): Promise<void> {
   const service = new ServiceManager({ env: process.env, rootDir: repositoryRoot, config });
   const current = await service.status();
   if (current.ok && current.state === 'running') {
-    if (current.mode !== (localMode ? 'local' : 'vnc')) {
+    if (current.mode !== (localMode ? 'local' : 'vnc') && !(current.mode === 'local' && current.service === 'managed' && !localMode)) {
       print({ ok: false, error: `shared-browser is running in ${String(current.mode)} mode; stop it before switching modes` });
       process.exitCode = 1;
       return;

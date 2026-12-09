@@ -1,0 +1,17 @@
+[Unit]
+Requires=shared-browser-kasm.service
+After=shared-browser-kasm.service
+BindsTo=shared-browser-kasm.service
+
+[Service]
+Environment=SHARED_BROWSER_LOCAL=1
+Environment=DISPLAY=:108
+Environment=XAUTHORITY=@KASMVNC_RUNTIME_ROOT@/Xauthority
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null
+Environment=BROWSER_CDP_PORT=9222
+Environment=BROWSER_PROFILE_DIR=@SHARED_BROWSER_RUNTIME_ROOT@/chromium-profile
+Environment=BROWSER_CONTROL_SOCKET=@SHARED_BROWSER_RUNTIME_ROOT@/shared-browser.sock
+Environment=PID_FILE=@SHARED_BROWSER_RUNTIME_ROOT@/shared-browser.pid
+Environment=LOG_FILE=@SHARED_BROWSER_RUNTIME_ROOT@/shared-browser.log
+Environment=PLAYWRIGHT_BROWSERS_PATH=@PLAYWRIGHT_BROWSERS_PATH@
+Environment=TMPDIR=@PRIVATE_TMPDIR@

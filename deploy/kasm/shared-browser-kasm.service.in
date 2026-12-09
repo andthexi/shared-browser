@@ -1,0 +1,27 @@
+[Unit]
+Description=Shared Browser KasmVNC Display
+After=basic.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=@KASMVNC_RUNTIME_ROOT@
+Environment=KASMVNC_PACKAGE_ROOT=@KASMVNC_PACKAGE_ROOT@
+Environment=KASMVNC_RUNTIME_ROOT=@KASMVNC_RUNTIME_ROOT@
+Environment=KASMVNC_DISPLAY=:108
+Environment=KASMVNC_WEB_PORT=8444
+Environment=KASMVNC_SCREEN_WIDTH=1680
+Environment=KASMVNC_SCREEN_HEIGHT=945
+Environment=KASMVNC_FRAME_RATE=30
+ExecStart=/usr/bin/python3 @KASMVNC_SUPERVISOR@
+Restart=on-failure
+RestartSec=2s
+KillMode=control-group
+TimeoutStartSec=20s
+TimeoutStopSec=30s
+UMask=0077
+
+[Install]
+WantedBy=default.target

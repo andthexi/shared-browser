@@ -196,8 +196,13 @@ export class ServiceManager {
     const existing = await this.controlStatus();
     if (existing.ok && existing.state === 'running') {
       if (state.state === undefined || !(await this.matchesSupervisor(state.state, existing))) return failure(`managed supervisor does not match systemd MainPID and PID-file identity: ${this.unit}`);
-      if (existing.mode !== 'vnc') return failure('shared-browser is running in local mode; stop it before switching modes');
-      return state.active && existing.cdp === 'ready' ? { ...publicStatus(existing), ok: true, service: 'managed', systemd: 'active' } : failure(`a VNC supervisor already owns the shared socket but ${this.unit} is not ready; refusing adoption`);
+      if (existing.mode !== 'vnc' && existing.mode !== 'local') return failure('shared-browser is running in local mode; stop it before switching modes');
+      const readyMode = existing.mode === 'local'
+        ? existing.xvfb === 'not-used' && existing.x11vnc === 'not-used'
+        : existing.xvfb === 'running' && existing.x11vnc === 'running';
+      return state.active && existing.cdp === 'ready' && readyMode
+        ? { ...publicStatus(existing), ok: true, service: 'managed', systemd: 'active' }
+        : failure(`a ${existing.mode === 'local' ? 'local' : 'VNC'} supervisor already owns the shared socket but ${this.unit} is not ready; refusing adoption`);
     }
     if (state.active) return failure(`managed service ${this.unit} is active but browser readiness is unavailable`);
     if (state.state?.activeState !== 'inactive' && state.state?.activeState !== 'failed') return failure(`managed service ${this.unit} is ${state.state?.activeState ?? 'not ready'}; refusing a concurrent start`);
@@ -208,7 +213,9 @@ export class ServiceManager {
       const latest = await this.isActive();
       if (!latest.active) return failure(`managed service ${this.unit} exited before CDP readiness`);
       const current = await this.controlStatus();
-      if (current.ok && current.state === 'running' && current.chromium === 'running' && current.cdp === 'ready' && current.mode === 'vnc' && current.xvfb === 'running' && current.x11vnc === 'running') {
+      const localReady = current.mode === 'local' && current.xvfb === 'not-used' && current.x11vnc === 'not-used';
+      const vncReady = current.mode === 'vnc' && current.xvfb === 'running' && current.x11vnc === 'running';
+      if (current.ok && current.state === 'running' && current.chromium === 'running' && current.cdp === 'ready' && (localReady || vncReady)) {
         if (latest.state === undefined || !(await this.matchesSupervisor(latest.state, current))) return failure(`managed supervisor does not match systemd MainPID and PID-file identity: ${this.unit}`);
         return { ...publicStatus(current), ok: true, service: 'managed', systemd: 'active' };
       }

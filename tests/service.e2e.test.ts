@@ -627,6 +627,114 @@ describe('managed CLI service lifecycle', () => {
   }, 90_000);
 });
 
+describe('managed headed local CLI lifecycle', () => {
+  it('starts and idempotently accepts an active systemd-owned local supervisor from bare start', async () => {
+    await mkdir(fixtureScratchRoot, { recursive: true, mode: 0o700 });
+    const fixture = await mkdtemp(join(fixtureScratchRoot, 'sbmanaged-local-'));
+    fixtures.add(fixture);
+    const unit = `shared-browser-cdp-test-${randomUUID().replaceAll('-', '')}.service`;
+    const unitFile = join(fixture, unit);
+    const managerLink = join(userUnitDirectory, unit);
+    let xvfb: ReturnType<typeof spawn> | undefined;
+    let xvfbClosed: Promise<void> | undefined;
+    let linked = false;
+    let supervisorPid: number | undefined;
+    try {
+      const displayValue = await freeDisplay();
+      const xvfbProcess = spawn('Xvfb', [displayValue, '-screen', '0', '1024x768x24', '-nolisten', 'tcp', '-noreset', '-ac'], { stdio: 'ignore' });
+      xvfb = xvfbProcess;
+      xvfbClosed = new Promise<void>((resolveExit) => xvfbProcess.once('close', () => resolveExit()));
+      const xvfbPid = xvfbProcess.pid;
+      if (xvfbPid === undefined) throw new Error('fixture Xvfb did not expose its PID');
+      const socketPath = join(fixture, 'runtime', 'c.sock');
+      expect(Buffer.byteLength(socketPath)).toBeLessThan(108);
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+        HOME: join(fixture, 'home'),
+        HERMES_HOME: join(fixture, 'hermes'),
+        TMPDIR: fixtureScratchRoot,
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+        PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache', 'ms-playwright'),
+        DISPLAY: displayValue,
+        XAUTHORITY: join(fixture, 'missing-xauthority'),
+        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+        VNC_PORT: String(await freePort()),
+        BROWSER_CDP_PORT: String(await freePort()),
+        BROWSER_PROFILE_DIR: join(fixture, 'profile'),
+        BROWSER_CONTROL_SOCKET: socketPath,
+        LOG_FILE: join(fixture, 'runtime', 'service.log'),
+        PID_FILE: join(fixture, 'runtime', 'service.pid'),
+        SHARED_BROWSER_TEST_UNIT: unit,
+        SHARED_BROWSER_TEST_UNIT_PATH: unitFile,
+        SHARED_BROWSER_LOCAL: '1',
+      };
+      const envFile = join(fixture, 'service.env');
+      const serviceEnv = Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined)
+        .map(([key, value]) => `${key}=${value}`).join(String.fromCharCode(10));
+      const unitContents = [
+        '[Unit]',
+        'Description=Isolated Shared Browser local lifecycle test',
+        'StartLimitIntervalSec=300',
+        'StartLimitBurst=5',
+        '',
+        '[Service]',
+        'Type=simple',
+        `WorkingDirectory=${repositoryRoot}`,
+        `EnvironmentFile=${envFile}`,
+        `ExecStart=${process.execPath} ${cliPath} start --supervisor`,
+        'Restart=on-failure',
+        'RestartSec=2s',
+        'KillMode=control-group',
+        'TimeoutStopSec=20s',
+        'UMask=0077',
+        '',
+      ].join(String.fromCharCode(10));
+      await mkdir(join(fixture, 'home'), { recursive: true });
+      await mkdir(join(fixture, 'hermes'), { recursive: true });
+      await mkdir(userUnitDirectory, { recursive: true });
+      await expect(lstat(managerLink)).rejects.toMatchObject({ code: 'ENOENT' });
+      await writeFile(envFile, `${serviceEnv}${String.fromCharCode(10)}`, { mode: 0o600 });
+      await writeFile(unitFile, unitContents, { mode: 0o600 });
+      await run('systemctl', ['--user', 'link', unitFile]);
+      linked = true;
+      linkedUnits.set(unit, unitFile);
+      await run('systemctl', ['--user', 'daemon-reload']);
+      const linkedReadback = await readUnit(unit);
+      expect(linkedReadback.get('LoadState')).toBe('loaded');
+      expect(await realpath(linkedReadback.get('FragmentPath')!)).toBe(await realpath(unitFile));
+      await waitForDisplay(displayValue, env, xvfbProcess, xvfbPid);
+
+      const clientEnv = { ...env, SHARED_BROWSER_LOCAL: '0' };
+      const started = JSON.parse(await run(process.execPath, [cliPath, 'start'], clientEnv)) as Record<string, unknown>;
+      expect(started).toMatchObject({ ok: true, state: 'running', service: 'managed', systemd: 'active', mode: 'local', chromium: 'running', cdp: 'ready', xvfb: 'not-used', x11vnc: 'not-used' });
+      supervisorPid = Number(started.supervisorPid);
+      expect(supervisorPid).toBe(Number((await readUnit(unit)).get('MainPID')));
+      const pidRecord = JSON.parse(await readFile(env.PID_FILE!, 'utf8')) as Record<string, unknown>;
+      expect(pidRecord).toMatchObject({ pid: supervisorPid, profileDir: env.BROWSER_PROFILE_DIR, socketPath });
+
+      const repeated = JSON.parse(await run(process.execPath, [cliPath, 'start'], clientEnv)) as Record<string, unknown>;
+      expect(repeated).toMatchObject({ ok: true, state: 'running', service: 'managed', systemd: 'active', mode: 'local', supervisorPid, cdp: 'ready' });
+      expect(Number((await readUnit(unit)).get('MainPID'))).toBe(supervisorPid);
+
+      const explicitLocal = JSON.parse(await run(process.execPath, [cliPath, 'start', '--local'], clientEnv)) as Record<string, unknown>;
+      expect(explicitLocal).toMatchObject({ ok: true, service: 'managed', mode: 'local', supervisorPid });
+    } finally {
+      if (linked) await run('systemctl', ['--user', 'stop', unit]).catch(() => undefined);
+      if (linked) {
+        const target = await readlink(managerLink).catch(() => undefined);
+        if (target !== undefined && resolve(userUnitDirectory, target) === resolve(unitFile)) await unlink(managerLink);
+        await run('systemctl', ['--user', 'daemon-reload']).catch(() => undefined);
+        linkedUnits.delete(unit);
+      }
+      if (xvfb !== undefined && xvfb.exitCode === null && xvfb.signalCode === null) xvfb.kill('SIGTERM');
+      if (xvfb !== undefined && xvfb.exitCode === null && xvfb.signalCode === null) await xvfbClosed;
+      if (supervisorPid !== undefined) await access(`/proc/${supervisorPid}`).then(() => { throw new Error(`fixture supervisor ${supervisorPid} survived cleanup`); }, () => undefined);
+      fixtures.delete(fixture);
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
 describe('native local CLI lifecycle', () => {
   it('starts idempotently, refuses mode switches without stopping, and stops the exact local supervisor', async () => {
     await mkdir(fixtureScratchRoot, { recursive: true, mode: 0o700 });
